@@ -60,6 +60,9 @@ type model struct {
 	editorWired       bool
 	editorControlID   gfx.ID
 	draggingSelection bool
+	// wantEditorFocus 与 wantOverlayRefocus 标记下一次绘制时强制归还真实画布焦点，解决按钮/下拉框夺焦后 FocusBind 未变更失效的问题。
+	wantEditorFocus    bool
+	wantOverlayRefocus bool
 
 	// composing 与 imeShadow 用于对接 macOS 中文等输入法预编辑组合态。
 	composing               bool
@@ -72,11 +75,12 @@ type model struct {
 func newModel() *model {
 	// 创建模型并默认加载 Go 演示样例，同时挂载仓库根目录 keymap.json 持久化。
 	m := &model{
-		state:       editor.NewState(lang.LangGo),
-		highlighter: lang.NewChromaHighlighter(),
-		split:       ui.SplitterState{Pos: 930},
-		dark:        true,
-		focusTarget: focusEditor,
+		state:           editor.NewState(lang.LangGo),
+		highlighter:     lang.NewChromaHighlighter(),
+		split:           ui.SplitterState{Pos: 930},
+		dark:            true,
+		focusTarget:     focusEditor,
+		wantEditorFocus: true,
 	}
 	m.state.AttachKeymapConfig(keymap.ResolveRepoKeymapPath())
 	// 当命令导致光标大幅跳转时，通知 CodeEditor 视图滚动跟随主光标。
@@ -107,10 +111,44 @@ func (m *model) applyTheme() {
 	m.theme = theme
 }
 
+// requestEditorFocus 请求在本次及下一次绘制将真实键盘焦点归还给主代码编辑区。
+func (m *model) requestEditorFocus() {
+	// 同步目标值并设置一次性重聚焦标志，确保按钮或选择器夺焦后仍能重新聚焦编辑器。
+	m.focusTarget = focusEditor
+	m.wantEditorFocus = true
+	m.wantOverlayRefocus = false
+	m.state.EditorFocused = true
+}
+
+// isEditorTarget 判断给定画布控件 ID 是否属于主代码编辑区或其内置滚动条部件。
+func (m *model) isEditorTarget(id gfx.ID) bool {
+	// 主控件自身及其子部件域均视为编辑器焦点归属。
+	if m.editorControlID.IsZero() || id.IsZero() {
+		return false
+	}
+	return id == m.editorControlID || id.Scope() == m.editorHandlers.Parts()
+}
+
+// syncEditorFocusFromEvent 根据事件目标控件同步真实 EditorFocused 状态。
+func (m *model) syncEditorFocusFromEvent(event gfx.KeyEvent) {
+	// 若已知编辑器控件 ID，则以真实聚焦目标为准，否则回落到 focusTarget。
+	if !m.editorControlID.IsZero() {
+		m.state.EditorFocused = m.isEditorTarget(event.Target)
+		return
+	}
+	m.state.EditorFocused = m.focusTarget == focusEditor
+}
+
 // page 声明主窗口的完整 UI 树（顶部工具条 + 主工作区/右侧键位栏 + 底部状态栏）。
 func (m *model) page(c ui.C) {
-	// 在绘制开始时同步实时编辑器聚焦标志（防止切出焦点时误拦截）。
-	m.state.EditorFocused = m.focusTarget == focusEditor
+	// 在绘制开始时按真实画布焦点同步编辑器聚焦标志，防止其它控件聚焦时误判。
+	if m.wantEditorFocus {
+		m.state.EditorFocused = true
+	} else if !m.editorControlID.IsZero() {
+		m.state.EditorFocused = m.isEditorTarget(c.Canvas().Focused())
+	} else {
+		m.state.EditorFocused = m.focusTarget == focusEditor
+	}
 	theme := c.Theme()
 
 	ui.Column(c).Fill().Background(theme.Background).Children(func() {
@@ -154,8 +192,7 @@ func (m *model) declareToolbar(c ui.C) {
 			m.resetIME()
 			m.state.SwitchLanguage(selectedLang)
 			m.syncFindSessionToInputs()
-			m.focusTarget = focusEditor
-			m.state.EditorFocused = true
+			m.requestEditorFocus()
 		}
 
 		// 4 项语言语义能力实时状态徽章。
@@ -184,7 +221,7 @@ func (m *model) declareToolbar(c ui.C) {
 		}
 		if ui.Button(c, "光标回退").Outline().XSmall().Disabled(len(m.state.CursorHistory) == 0).Clicked() {
 			m.state.CursorUndo()
-			m.focusTarget = focusEditor
+			m.requestEditorFocus()
 		}
 
 		themeLabel := "浅色"
@@ -194,6 +231,9 @@ func (m *model) declareToolbar(c ui.C) {
 		if ui.Button(c, themeLabel).Ghost().XSmall().Clicked() {
 			m.dark = !m.dark
 			m.applyTheme()
+			if m.state.ActiveOverlay == editor.OverlayNone {
+				m.requestEditorFocus()
+			}
 		}
 	})
 }
@@ -244,7 +284,7 @@ func (m *model) globalShortcut(event gfx.KeyEvent) gfx.EventResult {
 	if m.state.RecordingCommand != "" {
 		return m.captureRecordingEvent(event)
 	}
-	m.state.EditorFocused = m.focusTarget == focusEditor
+	m.syncEditorFocusFromEvent(event)
 	input, ok := keymap.InputFromVivaKeyEvent(event, m.composing)
 	if !ok {
 		return gfx.EventResult{}
@@ -258,7 +298,7 @@ func (m *model) globalKey(event gfx.KeyEvent) gfx.EventResult {
 	if m.state.RecordingCommand != "" {
 		return m.captureRecordingEvent(event)
 	}
-	m.state.EditorFocused = m.focusTarget == focusEditor
+	m.syncEditorFocusFromEvent(event)
 	if input, ok := keymap.InputFromVivaKeyEvent(event, m.composing); ok {
 		if res := m.dispatchMatchedInput(input); res.Handled {
 			return res
@@ -276,9 +316,9 @@ func (m *model) globalKey(event gfx.KeyEvent) gfx.EventResult {
 		case gfx.KeyEnter:
 			if m.state.Outline.ActiveIndex >= 0 {
 				m.state.JumpToOutlineIndex(m.state.Outline.ActiveIndex)
-				m.focusTarget = focusEditor
+				m.requestEditorFocus()
 			}
-			return gfx.EventResult{Handled: true, Repaint: true}
+			return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
 		}
 	}
 	return gfx.EventResult{}
@@ -290,19 +330,32 @@ func (m *model) dispatchMatchedInput(input keymap.KeyInput) gfx.EventResult {
 	if !m.state.HandleKeyInput(input) {
 		return gfx.EventResult{}
 	}
+	res := gfx.EventResult{Handled: true, Repaint: true}
 	// 根据命令切换对应输入框焦点或恢复编辑器焦点。
 	switch m.state.LastCommand {
 	case keymap.CmdOpenFind, keymap.CmdOpenReplace:
 		m.syncFindSessionToInputs()
 		m.focusTarget = focusFindQuery
+		m.wantEditorFocus = false
+		m.wantOverlayRefocus = true
+		m.state.EditorFocused = false
 	case keymap.CmdGotoLine:
 		m.focusTarget = focusGotoLine
+		m.wantEditorFocus = false
+		m.wantOverlayRefocus = true
+		m.state.EditorFocused = false
 	case keymap.CmdCollapseToSingleCursor:
 		if m.state.ActiveOverlay == editor.OverlayNone {
-			m.focusTarget = focusEditor
+			m.requestEditorFocus()
+			res.Focus = m.editorControlID
+		}
+	case keymap.CmdShowOutline:
+		if m.state.ActiveOverlay == editor.OverlayNone {
+			m.requestEditorFocus()
+			res.Focus = m.editorControlID
 		}
 	}
-	return gfx.EventResult{Handled: true, Repaint: true}
+	return res
 }
 
 // captureRecordingEvent 在快捷键录制状态下捕获下一次按键并写入绑定映射表。
@@ -316,6 +369,11 @@ func (m *model) captureRecordingEvent(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true}
 	}
 	if m.state.HandleKeyInput(input) {
+		// 录制完成或取消后将焦点还给主代码编辑区，避免停留在侧栏按钮上。
+		if m.state.RecordingCommand == "" {
+			m.requestEditorFocus()
+			return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return gfx.EventResult{Handled: true}

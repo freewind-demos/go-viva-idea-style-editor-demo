@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/window"
 )
 
 // openTestDriver 在无原生窗口的无头驱动中挂载真实 Page 与输入路由，用于端到端 UI 验证。
@@ -128,5 +129,151 @@ func TestHeadlessUIWorkflow(t *testing.T) {
 	}
 	if m.state.Capabilities().Comment || m.state.Capabilities().Outline {
 		t.Fatal("纯文本模式未正确关闭注释与大纲能力")
+	}
+}
+
+// findFocusedTextInputHit 按 Viva internal/interaction/text.go 同款从前向后顺序查找聚焦文本框命中区。
+func findFocusedTextInputHit(snap app.Snapshot) (gfx.Hit, gfx.HitText, bool) {
+	// 顺序扫描 Hits，返回第一个匹配当前聚焦 ID 且为文本角色或 TypeAhead 的非禁用命中区。
+	for i := range snap.Hits {
+		hit := snap.Hits[i]
+		if hit.ID != snap.Focused || hit.Disabled {
+			continue
+		}
+		if hit.Role == gfx.RoleTextField || hit.Role == gfx.RoleTerminal || hit.TypeAhead {
+			return hit, snap.HitTexts[i], true
+		}
+	}
+	return gfx.Hit{}, gfx.HitText{}, false
+}
+
+// TestEditorTextInputHitNoNativeWhiteOverlay 验证启动即聚焦编辑器且选中多行透明Placed命中区，不再产生白色单行假文本叠加层。
+func TestEditorTextInputHitNoNativeWhiteOverlay(t *testing.T) {
+	m := newModel()
+	m.state.KeymapConfigPath = filepath.Join(t.TempDir(), "keymap.json")
+	driver := openTestDriver(t, m)
+
+	// 不做任何鼠标点击，首帧即应自动聚焦主代码编辑区。
+	snap := driver.Snapshot()
+	if m.editorControlID.IsZero() || snap.Focused != m.editorControlID {
+		t.Fatalf("启动后未自动聚焦编辑器: focused=%v editorID=%v", snap.Focused, m.editorControlID)
+	}
+	if !m.state.EditorFocused {
+		t.Fatal("启动后 m.state.EditorFocused 应为 true")
+	}
+
+	// 验证 Viva TextInputHit 选中的是 CodeEditor.Paint 发出的多行透明已定位命中区。
+	hit, hitText, ok := findFocusedTextInputHit(snap)
+	if !ok {
+		t.Fatal("未找到聚焦编辑器的 TextInputHit")
+	}
+	if !hit.Multiline {
+		t.Fatal("TextInputHit.Multiline 必须为 true，否则 macOS 会按单行折叠渲染")
+	}
+	if !hit.HideNativeOverlays {
+		t.Fatal("TextInputHit.HideNativeOverlays 必须为 true，否则 macOS 会绘制系统光标与选区")
+	}
+	if hitText.Placement == nil {
+		t.Fatal("TextInputHit Placement 为 nil，会导致 macOS _textPlaced=NO 并阻断原始方向键/叠加白色文本")
+	}
+	if hitText.Color != (gfx.Color{}) {
+		t.Fatalf("TextInputHit TextColor 必须全透明，实际为 %+v（否则会叠出白色单行文字）", hitText.Color)
+	}
+
+	// 验证 handleEditorText 返回配置同样显式关闭系统叠加并保持透明颜色。
+	ti := m.handleEditorText(window.TextInputContext{ID: m.editorControlID})
+	if !ti.HideNativeOverlays || ti.Color != (gfx.Color{}) {
+		t.Fatalf("handleEditorText 配置异常: %+v", ti)
+	}
+}
+
+// TestShortcutsWorkOnStartupAndAfterUIInteractions 验证启动即刻及按钮/浮层操作归还焦点后快捷键全链路生效。
+func TestShortcutsWorkOnStartupAndAfterUIInteractions(t *testing.T) {
+	m := newModel()
+	m.state.KeymapConfigPath = filepath.Join(t.TempDir(), "keymap.json")
+	driver := openTestDriver(t, m)
+
+	// 1. 启动后未点击任何控件，直接验证代表性组合键与方向修饰键生效。
+	startLines := strings.Count(m.state.Text, "\n")
+	if handled, err := driver.ShortcutChord(gfx.ModifierMeta, 'd'); err != nil || !handled {
+		t.Fatalf("启动直接按 ⌘D 失败: handled=%v err=%v", handled, err)
+	}
+	if got := strings.Count(m.state.Text, "\n"); got != startLines+1 {
+		t.Fatalf("⌘D 复制行后行数=%d, 期望=%d", got, startLines+1)
+	}
+	if handled, err := driver.ShortcutChord(gfx.ModifierMeta, '/'); err != nil || !handled {
+		t.Fatalf("启动直接按 ⌘/ 失败: handled=%v err=%v", handled, err)
+	}
+	if handled, err := driver.ShortcutChord(gfx.ModifierMeta, 'e'); err != nil || !handled {
+		t.Fatalf("启动直接按 ⌘E 失败: handled=%v err=%v", handled, err)
+	}
+	if m.state.Primary().IsEmpty() {
+		t.Fatal("⌘E 扩选后选区不应为空")
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !m.state.Primary().IsEmpty() {
+		t.Fatal("Esc 应折叠当前选区")
+	}
+
+	// 2. 验证 Ctrl+Shift+Down 多光标新增与 Esc 折叠。
+	if err := driver.Key(gfx.KeyDown, gfx.ModifierControl|gfx.ModifierShift); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.state.Selections) != 2 {
+		t.Fatalf("⌃⇧↓ 后光标数=%d, 期望=2", len(m.state.Selections))
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.state.Selections) != 1 {
+		t.Fatalf("Esc 后光标数=%d, 期望=1", len(m.state.Selections))
+	}
+
+	// 3. 点击侧栏按钮与“重置默认”按钮后，真实焦点必须回到编辑器且后续快捷键继续生效。
+	clickControl(t, driver, "复制行到下方")
+	if snap := driver.Snapshot(); snap.Focused != m.editorControlID {
+		t.Fatalf("点击侧栏命令后焦点未回到编辑器: focused=%v editorID=%v", snap.Focused, m.editorControlID)
+	}
+	clickControl(t, driver, "重置默认")
+	if snap := driver.Snapshot(); snap.Focused != m.editorControlID {
+		t.Fatalf("点击重置默认后焦点未回到编辑器: focused=%v editorID=%v", snap.Focused, m.editorControlID)
+	}
+	beforeDup := strings.Count(m.state.Text, "\n")
+	if handled, err := driver.ShortcutChord(gfx.ModifierMeta, 'd'); err != nil || !handled {
+		t.Fatalf("点击重置默认后按 ⌘D 失败: handled=%v err=%v", handled, err)
+	}
+	if got := strings.Count(m.state.Text, "\n"); got != beforeDup+1 {
+		t.Fatalf("点击重置默认后 ⌘D 复制行未生效: %d -> %d", beforeDup, got)
+	}
+
+	// 4. 打开查找浮层、输入查询并按 Esc 关闭后，焦点必须切回编辑器且快捷键可用。
+	if handled, err := driver.ShortcutChord(gfx.ModifierMeta, 'f'); err != nil || !handled {
+		t.Fatalf("按 ⌘F 打开查找栏失败: handled=%v err=%v", handled, err)
+	}
+	if m.state.ActiveOverlay != editor.OverlayFind {
+		t.Fatalf("期望打开 OverlayFind，实际=%v", m.state.ActiveOverlay)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if m.state.ActiveOverlay != editor.OverlayNone || driver.Snapshot().Focused != m.editorControlID {
+		t.Fatalf("查找栏 Esc 后未关闭或未恢复编辑器焦点: overlay=%v focused=%v", m.state.ActiveOverlay, driver.Snapshot().Focused)
+	}
+
+	// 5. 测试 macOS NSTextInputClient 文本系统命令（Shift+Enter、Alt+Right、Cmd+Z、按词删除）。
+	beforeText := m.state.Text
+	if st, err := m.onEditorTextEvent(window.TextEvent{Kind: window.TextCommandEvent, Command: window.TextInsertLineBreak}); err != nil || !st.Redraw {
+		t.Fatalf("TextInsertLineBreak 失败: st=%+v err=%v", st, err)
+	}
+	if m.state.Text == beforeText {
+		t.Fatal("TextInsertLineBreak 未修改文本")
+	}
+	if _, err := m.onEditorTextEvent(window.TextEvent{Kind: window.TextCommandEvent, Command: window.TextUndo}); err != nil {
+		t.Fatal(err)
+	}
+	if m.state.Text != beforeText {
+		t.Fatal("TextUndo 未撤销刚刚的换行编辑")
 	}
 }

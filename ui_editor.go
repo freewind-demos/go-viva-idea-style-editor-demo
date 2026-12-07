@@ -20,8 +20,8 @@ import (
 func (m *model) declareEditorControl(c ui.C) ui.Box {
 	// 确保编辑区回调表与绘图闭包仅初始化一次。
 	m.prepareEditorHandlers()
-	// 声明占满剩余区域的自定义控件并绑定绘图闭包与焦点同步。
-	box := ui.Control(c, "CodeEditor", &m.editorHandlers).Fill().Draw(m.drawEditorControl)
+	// 声明占满剩余区域的自定义控件并绑定绘图闭包、自动聚焦与焦点同步。
+	box := ui.Control(c, "CodeEditor", &m.editorHandlers).Fill().Draw(m.drawEditorControl).AutoFocus()
 	ui.FocusBind(box, &m.focusTarget, focusEditor)
 	return box
 }
@@ -33,7 +33,9 @@ func (m *model) prepareEditorHandlers() {
 		return
 	}
 	m.editorWired = true
-	m.editorHandlers.Role = gfx.RoleTextField
+	// 外层 Control 保持 RoleGroup，避免抢占 CodeEditor.Paint 发出的多行透明文本命中区（防止 macOS 叠加白色单行假文本）。
+	m.editorHandlers.Role = gfx.RoleGroup
+	m.editorHandlers.Cursor = gfx.PointerCursorText
 	m.editorHandlers.Key = m.handleEditorKey
 	m.editorHandlers.Pointer = m.handleEditorPointer
 	m.editorHandlers.Scroll = m.handleEditorScroll
@@ -44,6 +46,14 @@ func (m *model) prepareEditorHandlers() {
 func (m *model) drawEditorControl(d *ui.DrawContext) {
 	// 记录控件节点 ID 供点击聚焦与快照刷新使用。
 	m.editorControlID = d.Node.ID
+	// 若此前按钮或浮层要求把真实焦点还给编辑器，在此立即发出一次性聚焦请求。
+	if m.wantEditorFocus {
+		d.Canvas.RequestFocusOnce(d.Node.ID)
+		m.wantEditorFocus = false
+	}
+	// 以画布当前实际聚焦节点判定编辑器是否拥有焦点。
+	focused := d.Canvas.Focused() == d.Node.ID || d.Canvas.FocusOnce() == d.Node.ID
+	m.state.EditorFocused = focused
 	parts := m.editorHandlers.Parts()
 	norm := editor.NormalizeSelections(m.state.Selections, m.state.Text)
 	primary := norm[0]
@@ -111,7 +121,7 @@ func (m *model) drawEditorControl(d *ui.DrawContext) {
 		ID:                    d.Node.ID,
 		Label:                 d.Label,
 		Value:                 m.state.Text,
-		Focused:               d.Canvas.Focused() == d.Node.ID,
+		Focused:               focused,
 		ShowCaret:             true,
 		Caret:                 primary.Active,
 		ExtraCarets:           extraCarets,
@@ -143,6 +153,11 @@ func (m *model) drawEditorControl(d *ui.DrawContext) {
 func (m *model) handleEditorPointer(event gfx.PointerEvent) gfx.EventResult {
 	// 优先把滚动条拖拽交给 CodeEditor 内置处理。
 	if res := m.codeView.Pointer(event); res.Handled {
+		// 点击滚动条时保持焦点留在主代码编辑器，防止文本输入和快捷键失焦。
+		if event.Kind == gfx.PointerDown && !m.editorControlID.IsZero() && res.Focus.IsZero() {
+			res.Focus = m.editorControlID
+			m.requestEditorFocus()
+		}
 		return res
 	}
 	switch event.Kind {
@@ -154,11 +169,11 @@ func (m *model) handleEditorPointer(event gfx.PointerEvent) gfx.EventResult {
 		m.resetIME()
 		offset, ok := m.codeView.OffsetAt(gfx.Point{X: event.X, Y: event.Y})
 		if !ok {
+			m.requestEditorFocus()
 			return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
 		}
 		offset = snapRuneOffset(m.state.Text, offset)
-		m.focusTarget = focusEditor
-		m.state.EditorFocused = true
+		m.requestEditorFocus()
 
 		// Alt+Click 在点击处新增光标，或若已存在则移除该光标（至少保留 1 个光标）。
 		if event.Modifiers&gfx.ModifierAlt != 0 {
@@ -244,12 +259,13 @@ func (m *model) handleEditorKey(event gfx.KeyEvent) gfx.EventResult {
 	if m.state.RecordingCommand != "" {
 		return m.captureRecordingEvent(event)
 	}
+	// 编辑器接收按键时确保聚焦标志为真。
 	m.state.EditorFocused = true
 
-	// 先交由 33 条 IDEA 风格快捷键状态机匹配执行。
+	// 先交由 33 条 IDEA 风格快捷键状态机匹配并同步对应浮层或焦点状态。
 	if input, ok := keymap.InputFromVivaKeyEvent(event, m.composing); ok {
-		if m.state.HandleKeyInput(input) {
-			return gfx.EventResult{Handled: true, Repaint: true}
+		if res := m.dispatchMatchedInput(input); res.Handled {
+			return res
 		}
 	}
 
@@ -265,8 +281,9 @@ func (m *model) handleEditorKey(event gfx.KeyEvent) gfx.EventResult {
 		case gfx.KeyEnter:
 			if m.state.Outline.ActiveIndex >= 0 {
 				m.state.JumpToOutlineIndex(m.state.Outline.ActiveIndex)
+				m.requestEditorFocus()
 			}
-			return gfx.EventResult{Handled: true, Repaint: true}
+			return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
 		}
 	}
 
@@ -405,11 +422,12 @@ func (m *model) moveCaretsHorizontal(dir int, extend bool) {
 
 // handleEditorText 对接 macOS NSTextInputClient，实现中文输入法组合、剪贴板与文本系统命令路由。
 func (m *model) handleEditorText(ctx window.TextInputContext) *window.TextInput {
-	// 把当前编辑器多选区文本状态投影为单主选区供系统输入法定位候选窗。
+	// 把当前编辑器多选区文本状态投影为单主选区供系统输入法定位候选窗，并保持透明无系统叠加。
 	return &window.TextInput{
 		HideNativeOverlays: true,
 		CopyOverride:       true,
 		CopyText:           m.state.SelectedText,
+		Color:              gfx.Color{},
 		State:              m.currentWindowTextState(),
 		OnEvent:            m.onEditorTextEvent,
 	}
@@ -494,45 +512,84 @@ func (m *model) onEditorTextEvent(ev window.TextEvent) (window.TextState, error)
 		return m.currentWindowTextState(), nil
 
 	case window.TextCommandEvent:
-		// 分发 macOS NSTextInputClient 转换后的编辑与导航命令。
+		// 分发 macOS NSTextInputClient 转换后的编辑与导航命令，并强制请求重绘以刷新多光标与状态栏。
+		m.state.EditorFocused = true
 		m.handleTextSystemCommand(ev.Command)
-		return m.currentWindowTextState(), nil
+		next := m.currentWindowTextState()
+		next.Redraw = true
+		return next, nil
 	}
 	return m.currentWindowTextState(), nil
 }
 
 // handleTextSystemCommand 将 macOS 文本系统命令（如 Shift+Enter、Alt+Left/Right、Cmd+Z）路由至快捷键状态机。
 func (m *model) handleTextSystemCommand(cmd window.TextCommand) {
-	// 优先把可通过快捷键重绑定的命令转为标准 KeyInput 送入状态机。
+	// 优先把可通过快捷键重绑定的命令转为标准 KeyInput 送入状态机；若被用户改绑则保留原生编辑回退。
 	switch cmd {
 	case window.TextInsertLineBreak:
 		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "Enter", KeyLabel: "↩", Modifiers: []keymap.Modifier{keymap.ModShift}}) {
 			m.state.InsertNewline()
 		}
 	case window.TextMoveWordLeft:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModAlt}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModAlt}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveWordLeft, false)
+		}
 	case window.TextMoveWordLeftAndModifySelection:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModAlt, keymap.ModShift}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModAlt, keymap.ModShift}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveWordLeft, true)
+		}
 	case window.TextMoveWordRight:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModAlt}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModAlt}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveWordRight, false)
+		}
 	case window.TextMoveWordRightAndModifySelection:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModAlt, keymap.ModShift}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModAlt, keymap.ModShift}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveWordRight, true)
+		}
 	case window.TextMoveLineStart:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModMeta}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModMeta}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToLineStart, false)
+		}
 	case window.TextMoveLineStartAndModifySelection:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowLeft", KeyLabel: "←", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToLineStart, true)
+		}
 	case window.TextMoveLineEnd:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModMeta}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModMeta}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToLineEnd, false)
+		}
 	case window.TextMoveLineEndAndModifySelection:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowRight", KeyLabel: "→", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToLineEnd, true)
+		}
 	case window.TextMoveDocumentStart:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowUp", KeyLabel: "↑", Modifiers: []keymap.Modifier{keymap.ModMeta}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowUp", KeyLabel: "↑", Modifiers: []keymap.Modifier{keymap.ModMeta}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToFileStart, false)
+		}
 	case window.TextMoveDocumentStartAndModifySelection:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowUp", KeyLabel: "↑", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowUp", KeyLabel: "↑", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToFileStart, true)
+		}
 	case window.TextMoveDocumentEnd:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowDown", KeyLabel: "↓", Modifiers: []keymap.Modifier{keymap.ModMeta}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowDown", KeyLabel: "↓", Modifiers: []keymap.Modifier{keymap.ModMeta}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToFileEnd, false)
+		}
 	case window.TextMoveDocumentEndAndModifySelection:
-		m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowDown", KeyLabel: "↓", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}})
+		if !m.state.HandleKeyInput(keymap.KeyInput{Code: "ArrowDown", KeyLabel: "↓", Modifiers: []keymap.Modifier{keymap.ModMeta, keymap.ModShift}}) {
+			m.state.ExecuteCommand(keymap.CmdMoveToFileEnd, true)
+		}
+	case window.TextDeleteWordBackward:
+		// 按词向前删除（Option+Backspace）：无选区时先向词首扩选，再执行退格。
+		if m.state.Primary().IsEmpty() {
+			m.state.ExecuteCommand(keymap.CmdMoveWordLeft, true)
+		}
+		m.state.Backspace()
+	case window.TextDeleteWordForward:
+		// 按词向后删除（Option+Delete）：无选区时先向词尾扩选，再执行前删。
+		if m.state.Primary().IsEmpty() {
+			m.state.ExecuteCommand(keymap.CmdMoveWordRight, true)
+		}
+		m.state.DeleteForward()
 	case window.TextMoveLeft:
 		m.moveCaretsHorizontal(-1, false)
 	case window.TextMoveLeftAndModifySelection:

@@ -46,8 +46,7 @@ func (m *model) declareSidebar(c ui.C) {
 				ui.Spacer(c)
 				if ui.Button(c, "重置默认").Outline().XSmall().Clicked() {
 					m.state.ResetBindings()
-					m.focusTarget = focusEditor
-					m.state.EditorFocused = true
+					m.requestEditorFocus()
 				}
 			})
 			ui.Row(c).FillWidth().Items(ui.Center).Gap(6).Children(func() {
@@ -56,8 +55,7 @@ func (m *model) declareSidebar(c ui.C) {
 				selBox := ui.Select(c, &selMod, selModOptions, selModLabel).Grow(1)
 				if selBox.Changed() {
 					m.state.SetSelectionModifier(selMod)
-					m.focusTarget = focusEditor
-					m.state.EditorFocused = true
+					m.requestEditorFocus()
 				}
 			})
 		})
@@ -135,6 +133,7 @@ func (m *model) declareCommandRow(c ui.C, spec keymap.CommandSpec, caps keymap.C
 			if ui.Button(c, "×").Ghost().XSmall().Clicked() {
 				c.After(func() {
 					m.state.ClearBinding(spec.ID)
+					m.requestEditorFocus()
 				})
 			}
 		}
@@ -150,16 +149,22 @@ func (m *model) triggerCommandFromUI(id keymap.CommandID) {
 		m.state.ExecuteCommand(id, false)
 		m.syncFindSessionToInputs()
 		m.focusTarget = focusFindQuery
+		m.wantEditorFocus = false
+		m.wantOverlayRefocus = true
+		m.state.EditorFocused = false
 		return
 	}
 	if id == keymap.CmdGotoLine {
 		m.state.ExecuteCommand(id, false)
 		m.focusTarget = focusGotoLine
+		m.wantEditorFocus = false
+		m.wantOverlayRefocus = true
+		m.state.EditorFocused = false
 		return
 	}
 	m.state.ExecuteCommand(id, false)
 	if m.state.ActiveOverlay == editor.OverlayNone {
-		m.focusTarget = focusEditor
+		m.requestEditorFocus()
 	}
 }
 

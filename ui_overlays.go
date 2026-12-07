@@ -27,8 +27,21 @@ func (m *model) declareFindBar(c ui.C) {
 		// 第一行：查找输入框、命中计数、选项开关与上一/下一个导航。
 		ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 			ui.Text(c, "查找").FontSize(12).Bold().Width(32)
-			qField := ui.TextField(c, &m.findQuery, "查找内容", "输入查找关键词...").Grow(1)
+			qField := ui.TextField(c, &m.findQuery, "查找内容", "输入查找关键词...").Grow(1).AutoFocus().
+				OnKey(func(ev gfx.KeyEvent) gfx.EventResult {
+					// 在查找输入框内按下无修饰 Esc 直接关闭浮层并归还焦点给编辑器。
+					if !ev.Release && ev.Key == gfx.KeyEscape && ev.Modifiers == 0 {
+						m.closeOverlayToEditor()
+						return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
+					}
+					return gfx.EventResult{}
+				})
 			ui.FocusBind(qField, &m.focusTarget, focusFindQuery)
+			// 当热键或工具栏按钮再次唤起查找栏时强制把焦点拉回查询框。
+			if m.wantOverlayRefocus && m.focusTarget == focusFindQuery {
+				qField.RequestFocus()
+				m.wantOverlayRefocus = false
+			}
 			if qField.Changed() {
 				m.syncFindInputsToSession()
 				m.state.SyncFind()
@@ -53,25 +66,30 @@ func (m *model) declareFindBar(c ui.C) {
 			}
 			ui.Text(c, status).FontSize(12).Mono().Muted().Width(56).TextCenter()
 
-			// 区分大小写、全字匹配与正则表达式切换开关。
+			// 区分大小写、全字匹配与正则表达式切换开关；点击后保持焦点在查找输入框内。
 			if m.optionToggleButton(c, "Aa", m.state.FindSession.Options.CaseSensitive).Clicked() {
 				m.state.FindSession.Options.CaseSensitive = !m.state.FindSession.Options.CaseSensitive
 				m.state.SyncFind()
+				qField.RequestFocus()
 			}
 			if m.optionToggleButton(c, "\\b", m.state.FindSession.Options.WholeWord).Clicked() {
 				m.state.FindSession.Options.WholeWord = !m.state.FindSession.Options.WholeWord
 				m.state.SyncFind()
+				qField.RequestFocus()
 			}
 			if m.optionToggleButton(c, ".*", m.state.FindSession.Options.Regexp).Clicked() {
 				m.state.FindSession.Options.Regexp = !m.state.FindSession.Options.Regexp
 				m.state.SyncFind()
+				qField.RequestFocus()
 			}
 
 			if ui.Button(c, "↑").Outline().XSmall().Clicked() {
 				m.state.FindNext(false)
+				qField.RequestFocus()
 			}
 			if ui.Button(c, "↓").Outline().XSmall().Clicked() {
 				m.state.FindNext(true)
+				qField.RequestFocus()
 			}
 			if ui.Button(c, "×").Ghost().XSmall().Clicked() {
 				m.closeOverlayToEditor()
@@ -82,7 +100,15 @@ func (m *model) declareFindBar(c ui.C) {
 		if replacing {
 			ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 				ui.Text(c, "替换").FontSize(12).Bold().Width(32)
-				rField := ui.TextField(c, &m.findReplace, "替换为", "输入替换文本...").Grow(1)
+				rField := ui.TextField(c, &m.findReplace, "替换为", "输入替换文本...").Grow(1).
+					OnKey(func(ev gfx.KeyEvent) gfx.EventResult {
+						// 在替换输入框内按下无修饰 Esc 关闭浮层并归还焦点给编辑器。
+						if !ev.Release && ev.Key == gfx.KeyEscape && ev.Modifiers == 0 {
+							m.closeOverlayToEditor()
+							return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
+						}
+						return gfx.EventResult{}
+					})
 				ui.FocusBind(rField, &m.focusTarget, focusFindReplace)
 				if rField.Changed() {
 					m.syncFindInputsToSession()
@@ -94,10 +120,12 @@ func (m *model) declareFindBar(c ui.C) {
 				if ui.Button(c, "替换").Outline().XSmall().Clicked() {
 					m.syncFindInputsToSession()
 					m.state.ReplaceCurrent()
+					rField.RequestFocus()
 				}
 				if ui.Button(c, "全部替换").Outline().XSmall().Clicked() {
 					m.syncFindInputsToSession()
 					m.state.ReplaceAll()
+					rField.RequestFocus()
 				}
 			})
 		}
@@ -144,8 +172,20 @@ func (m *model) declareGotoLineBar(c ui.C) {
 
 	ui.Row(c).FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Center).Background(theme.Card).Border(1, theme.Border).Children(func() {
 		ui.Text(c, "跳到行").FontSize(12).Bold()
-		field := ui.TextField(c, &m.state.GotoLineText, "行号", fmt.Sprintf("1 ~ %d", lineCount)).Width(140)
+		field := ui.TextField(c, &m.state.GotoLineText, "行号", fmt.Sprintf("1 ~ %d", lineCount)).Width(140).AutoFocus().
+			OnKey(func(ev gfx.KeyEvent) gfx.EventResult {
+				// 跳行输入框内按无修饰 Esc 取消跳行并聚焦编辑器。
+				if !ev.Release && ev.Key == gfx.KeyEscape && ev.Modifiers == 0 {
+					m.closeOverlayToEditor()
+					return gfx.EventResult{Handled: true, Focus: m.editorControlID, Repaint: true}
+				}
+				return gfx.EventResult{}
+			})
 		ui.FocusBind(field, &m.focusTarget, focusGotoLine)
+		if m.wantOverlayRefocus && m.focusTarget == focusGotoLine {
+			field.RequestFocus()
+			m.wantOverlayRefocus = false
+		}
 		if field.Submitted() {
 			m.commitGotoLine()
 		}
@@ -168,8 +208,7 @@ func (m *model) commitGotoLine() {
 	} else {
 		m.state.ActiveOverlay = editor.OverlayNone
 	}
-	m.focusTarget = focusEditor
-	m.state.EditorFocused = true
+	m.requestEditorFocus()
 }
 
 // closeOverlayToEditor 关闭所有浮层并把键盘焦点切回主代码编辑区。
@@ -177,8 +216,7 @@ func (m *model) closeOverlayToEditor() {
 	// 复位浮层状态并请求聚焦编辑器。
 	m.state.ActiveOverlay = editor.OverlayNone
 	m.state.Outline.Open = false
-	m.focusTarget = focusEditor
-	m.state.EditorFocused = true
+	m.requestEditorFocus()
 }
 
 // declareOutlineOverlay 在主编辑区 Stack 顶层悬浮绘制 IDEA 风格文件结构大纲弹窗（无搜索框直显全部符号）。
@@ -229,8 +267,7 @@ func (m *model) declareOutlineOverlay(c ui.C) {
 					if row.Clicked() {
 						c.After(func() {
 							m.state.JumpToOutlineIndex(rowIndex)
-							m.focusTarget = focusEditor
-							m.state.EditorFocused = true
+							m.requestEditorFocus()
 						})
 					}
 				}
