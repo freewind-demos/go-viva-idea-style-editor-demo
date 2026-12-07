@@ -840,18 +840,16 @@ func (s *State) Outdent() {
 	s.applyEditResult(OutdentLines(s.Text, s.Selections), "")
 }
 
-// SelectedText 返回当前所有选区拼接的文本（多选区之间用换行符拼接，供复制到剪贴板）。
-func (s *State) SelectedText() string {
-	// 顺序拼接所有非空选区片段。
-	norm := NormalizeSelections(s.Selections, s.Text)
-	var parts []string
-	for _, sel := range norm {
-		if !sel.IsEmpty() {
-			r := sel.Ordered(len(s.Text))
-			parts = append(parts, s.Text[r.Start:r.End])
-		}
-	}
-	return strings.Join(parts, "\n")
+// ClipboardText 返回应写入系统剪贴板的文本（有选区时拼接选区，全部折叠时复制去重后的整行）。
+func (s *State) ClipboardText() string {
+	// 委托纯函数计算，保证 GUI 与单元测试使用同一套 IDEA 惯例。
+	return ExtractClipboardText(s.Text, s.Selections)
+}
+
+// CutToLineOrSelection 删除剪切内容并压入一次撤销快照，光标定位与删除范围保持一致。
+func (s *State) CutToLineOrSelection() {
+	// 交给统一的编辑结果提交入口：压撤销栈、同步大纲、清空临时栈。
+	s.applyEditResult(CutSelections(s.Text, s.Selections), "")
 }
 
 // SelectAll 选中整篇文档内容。

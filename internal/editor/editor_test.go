@@ -482,3 +482,154 @@ func TestRepoKeymapPersistence(t *testing.T) {
 		t.Fatalf("重置后重新加载未恢复默认: binding=%v mod=%q", st3.Bindings[keymap.CmdDeleteLine], st3.SelectionModifier)
 	}
 }
+
+// clipboardState 构造一个只关心文档与光标的编辑器状态（不加载语言样例）。
+func clipboardState(text string, selections []SelectionRange) *State {
+	// 使用 Go 分析器以获得真实的多光标与撤销栈行为。
+	st := NewState(lang.LangGo)
+	st.SetText(text, false)
+	st.SetSelections(selections)
+	return st
+}
+
+// TestIdeaLineCopyWithoutSelection 验证无选区 Copy 按行号升序去重后复制整行并补末尾换行。
+func testIdeaLineCopyWithoutSelection(t *testing.T) {
+	// 三行等长代码，方便按字节偏移定位行内列号。
+	code := "const a = 1\nconst b = 2\nconst c = 3"
+
+	t.Run("单光标复制当前行含末尾换行且不改动文本与光标", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{Collapsed(15)})
+		if got := st.ClipboardText(); got != "const b = 2\n" {
+			t.Fatalf("剪贴板文本 = %q, 期望 %q", got, "const b = 2\n")
+		}
+		if st.Text != code || st.Selections[0] != Collapsed(15) {
+			t.Fatalf("复制后状态被改动: text=%q sel=%v", st.Text, st.Selections)
+		}
+	})
+
+	t.Run("多光标落在同一行只复制一次", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{Collapsed(2), Collapsed(5)})
+		if got := st.ClipboardText(); got != "const a = 1\n" {
+			t.Fatalf("剪贴板文本 = %q, 期望 %q", got, "const a = 1\n")
+		}
+	})
+
+	t.Run("多光标跨行按文档行号升序拼接", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{Collapsed(26), Collapsed(2), Collapsed(5)})
+		if got := st.ClipboardText(); got != "const a = 1\nconst c = 3\n" {
+			t.Fatalf("剪贴板文本 = %q, 期望 %q", got, "const a = 1\nconst c = 3\n")
+		}
+	})
+
+	t.Run("完全空文档复制空字符串", func(t *testing.T) {
+		st := clipboardState("", []SelectionRange{Collapsed(0)})
+		if got := st.ClipboardText(); got != "" {
+			t.Fatalf("剪贴板文本 = %q, 期望空字符串", got)
+		}
+	})
+}
+
+// TestIdeaLineCutWithoutSelection 验证无选区 Cut 先取整行剪贴板文本，再按行删除并可完整撤销。
+func testIdeaLineCutWithoutSelection(t *testing.T) {
+	// 三行等长代码，方便断言删除后的光标列号。
+	code := "const a = 1\nconst b = 2\nconst c = 3"
+
+	t.Run("单光标剪切删除当前行并保持原列", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{Collapsed(15)})
+		clip := st.ClipboardText()
+		st.CutToLineOrSelection()
+		if clip != "const b = 2\n" {
+			t.Fatalf("剪贴板文本 = %q, 期望 %q", clip, "const b = 2\n")
+		}
+		if st.Text != "const a = 1\nconst c = 3" {
+			t.Fatalf("剪切后文本 = %q", st.Text)
+		}
+		if len(st.Selections) != 1 || st.Selections[0] != Collapsed(15) {
+			t.Fatalf("剪切后光标 = %v, 期望折叠在原列 %d", st.Selections, 15)
+		}
+		// 撤销应完整恢复文本与光标。
+		if !st.Undo() || st.Text != code || st.Selections[0] != Collapsed(15) {
+			t.Fatalf("撤销未恢复: text=%q sel=%v", st.Text, st.Selections)
+		}
+	})
+
+	t.Run("多光标跨行剪切去重并撤销恢复全部光标", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{Collapsed(2), Collapsed(5), Collapsed(26)})
+		clip := st.ClipboardText()
+		st.CutToLineOrSelection()
+		if clip != "const a = 1\nconst c = 3\n" {
+			t.Fatalf("剪贴板文本 = %q", clip)
+		}
+		if st.Text != "const b = 2" {
+			t.Fatalf("剪切后文本 = %q, 期望 %q", st.Text, "const b = 2")
+		}
+		if !st.Undo() {
+			t.Fatal("多光标剪切后应当可撤销")
+		}
+		if st.Text != code || len(st.Selections) != 3 || st.Selections[0] != Collapsed(2) || st.Selections[2] != Collapsed(26) {
+			t.Fatalf("撤销未恢复多光标: text=%q sel=%v", st.Text, st.Selections)
+		}
+	})
+
+	t.Run("单行文档剪切清空该行", func(t *testing.T) {
+		st := clipboardState("only line", []SelectionRange{Collapsed(5)})
+		clip := st.ClipboardText()
+		st.CutToLineOrSelection()
+		if clip != "only line\n" || st.Text != "" || st.Selections[0] != Collapsed(0) {
+			t.Fatalf("单行剪切结果异常: clip=%q text=%q sel=%v", clip, st.Text, st.Selections)
+		}
+	})
+}
+
+// TestSelectionCopyCutKeepsSelectionSemantics 验证存在非空选区时仍然只按选区复制与删除。
+func testSelectionCopyCutKeepsSelectionSemantics(t *testing.T) {
+	// 与参考契约相同的三行代码片段。
+	code := "const a = 1\nconst b = 2\nconst c = 3"
+
+	t.Run("单选区只复制与删除选区内容", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{{Anchor: 6, Active: 7}})
+		clip := st.ClipboardText()
+		st.CutToLineOrSelection()
+		if clip != "a" {
+			t.Fatalf("剪贴板文本 = %q, 期望 %q", clip, "a")
+		}
+		if st.Text != "const  = 1\nconst b = 2\nconst c = 3" {
+			t.Fatalf("剪切后文本 = %q", st.Text)
+		}
+		if len(st.Selections) != 1 || st.Selections[0] != Collapsed(6) {
+			t.Fatalf("剪切后光标 = %v, 期望折叠在 %d", st.Selections, 6)
+		}
+		if !st.Undo() || st.Text != code {
+			t.Fatalf("撤销未恢复: text=%q", st.Text)
+		}
+	})
+
+	t.Run("多选区按顺序以换行拼接", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{{Anchor: 6, Active: 7}, {Anchor: 18, Active: 19}})
+		if got := st.ClipboardText(); got != "a\nb" {
+			t.Fatalf("剪贴板文本 = %q, 期望 %q", got, "a\nb")
+		}
+	})
+
+	t.Run("选区与折叠光标混合时不对折叠光标多删一个字符", func(t *testing.T) {
+		st := clipboardState(code, []SelectionRange{{Anchor: 6, Active: 7}, Collapsed(26)})
+		st.CutToLineOrSelection()
+		// 只移除选区里的 a，第二行末尾的折叠光标保持在原列 2 而不退格。
+		want := "const  = 1\nconst b = 2\nconst c = 3"
+		if st.Text != want {
+			t.Fatalf("剪切后文本 = %q, 期望 %q", st.Text, want)
+		}
+		line, col := LineAndByteCol(st.Selections[len(st.Selections)-1].Active, st.Text)
+		if line != 2 || col != 2 {
+			t.Fatalf("折叠光标位置 = (%d, %d), 期望 (2, 2)", line, col)
+		}
+	})
+}
+
+// TestIdeaCopyCutClipboardContract 汇总无选区与有选区的 Copy/Cut 契约用例。
+func TestIdeaCopyCutClipboardContract(t *testing.T) {
+	// 分三组覆盖：无选区复制、无选区剪切、有选区保持原有行为。
+	t.Run("无选区复制", testIdeaLineCopyWithoutSelection)
+	t.Run("无选区剪切", testIdeaLineCutWithoutSelection)
+	t.Run("有选区复制剪切", testSelectionCopyCutKeepsSelectionSemantics)
+}

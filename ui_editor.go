@@ -426,7 +426,9 @@ func (m *model) handleEditorText(ctx window.TextInputContext) *window.TextInput 
 	return &window.TextInput{
 		HideNativeOverlays: true,
 		CopyOverride:       true,
-		CopyText:           m.state.SelectedText,
+		CopyText:           m.state.ClipboardText,
+		// 无选区时也是可剪切状态：剪贴板文本为整行内容加换行，只有空文档才禁剪切。
+		CanCut: func() bool { return m.state.ClipboardText() != "" },
 		Color:              gfx.Color{},
 		State:              m.currentWindowTextState(),
 		OnEvent:            m.onEditorTextEvent,
@@ -497,8 +499,13 @@ func (m *model) onEditorTextEvent(ev window.TextEvent) (window.TextState, error)
 			}
 			return m.currentWindowTextState(), nil
 		}
-		// 非组合态：直接对所有多光标同时插入或粘贴文本。
-		if ev.Text != "" || ev.Kind == window.TextPaste {
+		// 非组合态：系统剪切命令会先复制成功再发送空文本粘贴事件，据此删除整行或选区。
+		if ev.Kind == window.TextPaste && ev.Text == "" {
+			m.state.CutToLineOrSelection()
+			return m.currentWindowTextState(), nil
+		}
+		// 其余情况下对所有多光标同时插入或粘贴文本。
+		if ev.Text != "" {
 			m.state.InsertText(ev.Text)
 		}
 		return m.currentWindowTextState(), nil

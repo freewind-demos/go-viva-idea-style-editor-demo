@@ -569,6 +569,70 @@ func DeleteLines(text string, selections []SelectionRange) TextEditResult {
 	}
 }
 
+// ExtractClipboardText 按 IDEA 惯例提取剪贴板文本：有非空选区时拼接选区内容，全部折叠时复制去重后的整行并以换行结尾。
+func ExtractClipboardText(text string, selections []SelectionRange) string {
+	// 先规范化选区，保证顺序稳定且边界对齐 UTF-8 符文。
+	norm := NormalizeSelections(selections, text)
+	// 收集所有非空选区的文本片段，折叠光标不参与拼接。
+	parts := make([]string, 0, len(norm))
+	for _, sel := range norm {
+		if sel.IsEmpty() {
+			continue
+		}
+		r := sel.Ordered(len(text))
+		parts = append(parts, text[r.Start:r.End])
+	}
+	// 存在非空选区时按选区顺序以换行拼接，保持原有的选区级复制行为。
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n")
+	}
+	// 完全空文档没有任何行内容可复制，与 IDEA 一致地返回空字符串。
+	if text == "" {
+		return ""
+	}
+	// 无选区时按文档行号升序对光标所在行去重，复制整行内容并补末尾换行。
+	bounds := ComputeLineBounds(text)
+	rows := make([]string, 0, 1)
+	for _, lineIdx := range uniqueSelectedLines(text, norm) {
+		rows = append(rows, text[bounds[lineIdx].Start:bounds[lineIdx].End])
+	}
+	return strings.Join(rows, "\n") + "\n"
+}
+
+// CutSelections 删除被剪切的内容：全部折叠时按 deleteLines 语义删整行，否则只移除各非空选区。
+func CutSelections(text string, selections []SelectionRange) TextEditResult {
+	// 规范化后判断是否所有光标都已折叠。
+	norm := NormalizeSelections(selections, text)
+	hasRange := false
+	for _, sel := range norm {
+		if !sel.IsEmpty() {
+			hasRange = true
+			break
+		}
+	}
+	// 无任何非空选区时复用整行删除，行内光标尽量保持原列。
+	if !hasRange {
+		return DeleteLines(text, norm)
+	}
+	// 有非空选区时顺序拼接保留片段，并为每个选区留一个折叠光标。
+	var sb strings.Builder
+	nextSel := make([]SelectionRange, 0, len(norm))
+	cursor := 0
+	for _, sel := range norm {
+		r := sel.Ordered(len(text))
+		// 跳过已被前一个选区覆盖的重叠部分。
+		start := max(r.Start, cursor)
+		sb.WriteString(text[cursor:start])
+		nextSel = append(nextSel, Collapsed(sb.Len()))
+		cursor = r.End
+	}
+	sb.WriteString(text[cursor:])
+	newText := sb.String()
+	return TextEditResult{
+		Text:       newText,
+		Selections: NormalizeSelections(nextSel, newText),
+	}
+}
 // DuplicateLines 将光标/选区覆盖的行复制到紧邻下方，并移动光标到新复制行对应列。
 func DuplicateLines(text string, selections []SelectionRange) TextEditResult {
 	// 按行序逐一向下插入克隆行并追踪新增偏移量。

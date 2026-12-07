@@ -277,3 +277,46 @@ func TestShortcutsWorkOnStartupAndAfterUIInteractions(t *testing.T) {
 		t.Fatal("TextUndo 未撤销刚刚的换行编辑")
 	}
 }
+
+// TestClipboardLineRouting 验证 GUI 文本输入层在无选区时投影整行剪贴板文本，并把空文本粘贴路由为剪切。
+func TestClipboardLineRouting(t *testing.T) {
+	m := newModel()
+	m.state.SetText("alpha\nbeta\ngamma", false)
+	m.state.SetSelections([]editor.SelectionRange{editor.Collapsed(8)})
+
+	input := m.handleEditorText(window.TextInputContext{})
+	if input.CopyText == nil {
+		t.Fatal("CopyText 回调缺失")
+	}
+	if got := input.CopyText(); got != "beta\n" {
+		t.Fatalf("无选区 CopyText 应为所在整行，实际=%q", got)
+	}
+	if input.CanCut == nil || !input.CanCut() {
+		t.Fatal("无选区时 CanCut 应为 true")
+	}
+
+	// 原生剪切成功后发出空文本粘贴事件，应触发整行删除。
+	if _, err := m.onEditorTextEvent(window.TextEvent{Kind: window.TextPaste, Text: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if m.state.Text != "alpha\ngamma" {
+		t.Fatalf("剪切后文本异常: %q", m.state.Text)
+	}
+	if !m.state.Undo() || m.state.Text != "alpha\nbeta\ngamma" {
+		t.Fatalf("Cmd+Z 未恢复文本: %q", m.state.Text)
+	}
+	if len(m.state.Selections) != 1 || m.state.Selections[0].Active != 8 {
+		t.Fatalf("Cmd+Z 未恢复光标: %+v", m.state.Selections)
+	}
+
+	// 空文档时剪贴板为空且禁止剪切。
+	m.state.SetText("", false)
+	m.state.SetSelections([]editor.SelectionRange{editor.Collapsed(0)})
+	input = m.handleEditorText(window.TextInputContext{})
+	if input.CopyText == nil || input.CopyText() != "" {
+		t.Fatal("空文档 CopyText 应为空串")
+	}
+	if input.CanCut != nil && input.CanCut() {
+		t.Fatal("空文档不应允许剪切")
+	}
+}
