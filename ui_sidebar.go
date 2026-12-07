@@ -52,8 +52,10 @@ func (m *model) declareSidebar(c ui.C) {
 			})
 			ui.Row(c).FillWidth().Items(ui.Center).Gap(6).Children(func() {
 				ui.Text(c, "跳转选中").FontSize(11).Muted()
-				selBox := ui.Select(c, &m.state.SelectionModifier, selModOptions, selModLabel).Grow(1)
+				selMod := m.state.SelectionModifier
+				selBox := ui.Select(c, &selMod, selModOptions, selModLabel).Grow(1)
 				if selBox.Changed() {
+					m.state.SetSelectionModifier(selMod)
 					m.focusTarget = focusEditor
 					m.state.EditorFocused = true
 				}

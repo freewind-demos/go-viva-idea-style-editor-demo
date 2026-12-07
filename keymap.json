@@ -1,0 +1,243 @@
+{
+  "selectionModifier": "shift",
+  "bindings": {
+    "cloneCaretAbove": {
+      "Code": "ArrowUp",
+      "KeyLabel": "↑",
+      "Modifiers": [
+        "ctrl",
+        "shift"
+      ]
+    },
+    "cloneCaretBelow": {
+      "Code": "ArrowDown",
+      "KeyLabel": "↓",
+      "Modifiers": [
+        "ctrl",
+        "shift"
+      ]
+    },
+    "collapseToSingleCursor": {
+      "Code": "Escape",
+      "KeyLabel": "⎋",
+      "Modifiers": []
+    },
+    "deleteLine": {
+      "Code": "KeyY",
+      "KeyLabel": "Y",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "duplicateLine": {
+      "Code": "KeyD",
+      "KeyLabel": "D",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "expandSelection": {
+      "Code": "KeyE",
+      "KeyLabel": "E",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "formatCode": {
+      "Code": "KeyL",
+      "KeyLabel": "L",
+      "Modifiers": [
+        "alt",
+        "meta"
+      ]
+    },
+    "gotoLine": {
+      "Code": "KeyG",
+      "KeyLabel": "G",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "insertLineAbove": {
+      "Code": "Enter",
+      "KeyLabel": "↩",
+      "Modifiers": [
+        "shift",
+        "meta"
+      ]
+    },
+    "insertLineBelow": {
+      "Code": "Enter",
+      "KeyLabel": "↩",
+      "Modifiers": [
+        "shift"
+      ]
+    },
+    "joinLines": {
+      "Code": "KeyJ",
+      "KeyLabel": "J",
+      "Modifiers": [
+        "shift",
+        "meta"
+      ]
+    },
+    "jumpToEnclosingOpenBracket": {
+      "Code": "BracketLeft",
+      "KeyLabel": "[",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "jumpToInnerBracket": {
+      "Code": "BracketLeft",
+      "KeyLabel": "[",
+      "Modifiers": [
+        "shift",
+        "meta"
+      ]
+    },
+    "jumpToMatchingBracket": {
+      "Code": "BracketRight",
+      "KeyLabel": "]",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "moveLineDown": {
+      "Code": "ArrowDown",
+      "KeyLabel": "↓",
+      "Modifiers": [
+        "alt"
+      ]
+    },
+    "moveLineUp": {
+      "Code": "ArrowUp",
+      "KeyLabel": "↑",
+      "Modifiers": [
+        "alt"
+      ]
+    },
+    "moveToFileEnd": {
+      "Code": "ArrowDown",
+      "KeyLabel": "↓",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "moveToFileStart": {
+      "Code": "ArrowUp",
+      "KeyLabel": "↑",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "moveToLineEnd": {
+      "Code": "ArrowRight",
+      "KeyLabel": "→",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "moveToLineStart": {
+      "Code": "ArrowLeft",
+      "KeyLabel": "←",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "moveWordLeft": {
+      "Code": "ArrowLeft",
+      "KeyLabel": "←",
+      "Modifiers": [
+        "alt"
+      ]
+    },
+    "moveWordRight": {
+      "Code": "ArrowRight",
+      "KeyLabel": "→",
+      "Modifiers": [
+        "alt"
+      ]
+    },
+    "nextOutlineItem": {
+      "Code": "ArrowDown",
+      "KeyLabel": "↓",
+      "Modifiers": [
+        "ctrl"
+      ]
+    },
+    "openFind": {
+      "Code": "KeyF",
+      "KeyLabel": "F",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "openReplace": {
+      "Code": "KeyR",
+      "KeyLabel": "R",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "prevOutlineItem": {
+      "Code": "ArrowUp",
+      "KeyLabel": "↑",
+      "Modifiers": [
+        "ctrl"
+      ]
+    },
+    "selectAllOccurrences": {
+      "Code": "KeyG",
+      "KeyLabel": "G",
+      "Modifiers": [
+        "ctrl",
+        "meta"
+      ]
+    },
+    "selectNextOccurrence": {
+      "Code": "KeyG",
+      "KeyLabel": "G",
+      "Modifiers": [
+        "ctrl"
+      ]
+    },
+    "showOutline": {
+      "Code": "F12",
+      "KeyLabel": "F12",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "shrinkSelection": {
+      "Code": "KeyE",
+      "KeyLabel": "E",
+      "Modifiers": [
+        "shift",
+        "meta"
+      ]
+    },
+    "splitLine": {
+      "Code": "Enter",
+      "KeyLabel": "↩",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "toggleLineComment": {
+      "Code": "Slash",
+      "KeyLabel": "/",
+      "Modifiers": [
+        "meta"
+      ]
+    },
+    "unselectOccurrence": {
+      "Code": "KeyG",
+      "KeyLabel": "G",
+      "Modifiers": [
+        "ctrl",
+        "shift"
+      ]
+    }
+  }
+}

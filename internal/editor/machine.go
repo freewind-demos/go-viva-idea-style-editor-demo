@@ -81,6 +81,8 @@ type State struct {
 	Bindings map[keymap.CommandID]keymap.Binding
 	// SelectionModifier 为可配置的“跳转时同时选中”修饰符（默认 Shift）。
 	SelectionModifier keymap.Modifier
+	// KeymapConfigPath 为当前仓库根目录下 keymap.json 的持久化路径（空字符串表示纯内存测试模式）。
+	KeymapConfigPath string
 	// RecordingCommand 非空时表示右侧面板正处于录制该命令新快捷键的状态。
 	RecordingCommand keymap.CommandID
 
@@ -748,6 +750,7 @@ func (s *State) HandleKeyInput(input keymap.KeyInput) bool {
 		if b, ok := keymap.BindingFromKeyInput(input); ok {
 			s.Bindings[s.RecordingCommand] = b
 			s.RecordingCommand = ""
+			s.SaveKeymapConfig()
 			return true
 		}
 		return false
@@ -971,21 +974,58 @@ func (s *State) ReplaceAll() int {
 	return count
 }
 
+// AttachKeymapConfig 绑定仓库根目录 keymap.json 路径：存在则加载，不存在则写出默认配置。
+func (s *State) AttachKeymapConfig(path string) {
+	// 保存持久化目标路径。
+	s.KeymapConfigPath = path
+	if path == "" {
+		return
+	}
+	cfg, exists, err := keymap.LoadConfig(path)
+	if err == nil && exists {
+		s.SelectionModifier = cfg.SelectionModifier
+		if cfg.Bindings != nil {
+			s.Bindings = cfg.Bindings
+		}
+		return
+	}
+	// 文件尚不存在或损坏不可解析时，以当前默认键位初始化写入。
+	s.SaveKeymapConfig()
+}
+
+// SaveKeymapConfig 将当前快捷键与跳转控制符配置持久化到 KeymapConfigPath。
+func (s *State) SaveKeymapConfig() {
+	// 仅在启用了配置文件路径时落盘。
+	if s.KeymapConfigPath == "" {
+		return
+	}
+	_ = keymap.SaveConfig(s.KeymapConfigPath, s.SelectionModifier, s.Bindings)
+}
+
+// SetSelectionModifier 更新“跳转时同时选中”修饰符并持久化到 keymap.json。
+func (s *State) SetSelectionModifier(mod keymap.Modifier) {
+	// 写入新修饰符并同步保存配置文件。
+	s.SelectionModifier = mod
+	s.SaveKeymapConfig()
+}
+
 // ResetBindings 恢复全部 33 条快捷键为默认 macOS 绑定并取消录制状态。
 func (s *State) ResetBindings() {
-	// 重建默认键位映射并恢复默认 Shift 扩选控制符。
+	// 重建默认键位映射并恢复默认 Shift 扩选控制符，同时同步写回配置文件。
 	s.Bindings = keymap.DefaultMacBindings()
 	s.SelectionModifier = keymap.ModShift
 	s.RecordingCommand = ""
+	s.SaveKeymapConfig()
 }
 
 // ClearBinding 清除指定命令的快捷键绑定。
 func (s *State) ClearBinding(id keymap.CommandID) {
-	// 从映射中移除指定命令绑定。
+	// 从映射中移除指定命令绑定并立即持久化。
 	delete(s.Bindings, id)
 	if s.RecordingCommand == id {
 		s.RecordingCommand = ""
 	}
+	s.SaveKeymapConfig()
 }
 
 // intToString 将非负整数快速格式化为十进制字符串（避免小工具函数额外依赖）。

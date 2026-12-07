@@ -70,7 +70,7 @@ type model struct {
 
 // newModel 初始化默认开启 Go 示例与 IDEA 深色主题的应用模型。
 func newModel() *model {
-	// 创建模型并默认加载 Go 演示样例。
+	// 创建模型并默认加载 Go 演示样例，同时挂载仓库根目录 keymap.json 持久化。
 	m := &model{
 		state:       editor.NewState(lang.LangGo),
 		highlighter: lang.NewChromaHighlighter(),
@@ -78,6 +78,7 @@ func newModel() *model {
 		dark:        true,
 		focusTarget: focusEditor,
 	}
+	m.state.AttachKeymapConfig(keymap.ResolveRepoKeymapPath())
 	// 当命令导致光标大幅跳转时，通知 CodeEditor 视图滚动跟随主光标。
 	m.state.OnCaretReveal = func(offset int) {
 		m.codeView.Reveal(offset)

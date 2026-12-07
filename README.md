@@ -33,7 +33,7 @@ go build .
 - **Viva 原生 GPU 渲染与输入路由**：主窗口通过 `ui.Run` / `app.RunCanvas` 驱动，利用 `components.CodeEditor` 的等宽字符网格视图在 Metal 画布上分层绘制当前行背景、同词高亮、查找命中标记、选区范围、多光标闪烁竖线以及 CJK 双格宽字符对齐文本。
 - **纯函数式编辑器状态机（`internal/editor`）**：将 33 条快捷键的文本编辑、多光标演算、列光标锚点与四类可逆栈（选区栈、括号栈、匹配项栈、光标轨迹栈）抽离为无 UI 依赖的纯状态转移与单位操作，并支持文本与选区联合撤销/重做。
 - **Tree-sitter + Chroma 多语言语义层（`internal/lang`）**：内置 Go、TypeScript、Python、JSON、Markdown 与 Plain Text 六种模式。前四种通过 `go-tree-sitter` 原生解析构建 AST 作用域、非代码区间（注释/字符串/正则）与结构大纲；Go 格式化直接调用标准库 `go/format.Source`，JSON 调用 `encoding/json.Indent`，语法着色由 `chroma/v2` 按文档缓存切分到各行。
-- **键位协议与冲突检测（`internal/keymap`）**：用 `Code + KeyLabel + Modifiers` 表达每条命令的默认 macOS 快捷键，支持可配置“跳转时同时选中”控制符（默认 `Shift`，可选 `Alt` / `Ctrl` / `关闭`）、点击键帽就地录制、单条冲突检出与一键重置默认。
+- **键位协议与仓库级持久化（`internal/keymap`）**：用 `Code + KeyLabel + Modifiers` 表达每条命令的默认 macOS 快捷键，支持可配置“跳转时同时选中”控制符（默认 `Shift`，可选 `Alt` / `Ctrl` / `关闭`）、点击键帽就地录制、单条冲突检出与一键重置默认；所有键位变更直接读写当前仓库根目录下的 `keymap.json`（不写入 `~/.config` 等全局目录）。
 
 ### 2. Demo 原理
 
@@ -44,7 +44,7 @@ go build .
 
 ### 3. 关键代码解读
 
-- `internal/keymap/keymap.go`：定义 33 条命令枚举与默认映射表 `CommandSpecs`、基于语言能力的裁剪逻辑 `IsCommandEnabled`、物理键事件标准化 `InputFromVivaKeyEvent` 以及冲突检测 `FindConflicts`。
+- `internal/keymap/keymap.go` 与 `internal/keymap/storage.go`：定义 33 条命令枚举与默认映射表 `CommandSpecs`、基于语言能力的裁剪逻辑 `IsCommandEnabled`、物理键事件标准化 `InputFromVivaKeyEvent`、冲突检测 `FindConflicts` 以及仓库根目录 `keymap.json` 的路径探测（依次向上查找 `go.mod`）与读写持久化。
 - `internal/lang/treesitter.go`：集成 `tree-sitter-go`、`tree-sitter-typescript`、`tree-sitter-python` 与 `tree-sitter-json`，实现缓存解析、非代码区间收集、结构大纲提取与 AST 作用域查询。
 - `internal/lang/highlight.go` 与 `internal/lang/format.go`：实现 Chroma v2 全文词法切片缓存高亮与各语言格式化及光标行列回算。
 - `internal/editor/ops.go` 与 `internal/editor/machine.go`：实现 UTF-8 符文边界安全的 Smart Home、词边界导航、行级编辑、可逆列光标、多光标匹配、跨界过滤的 AST 扩缩选区、括号栈、大纲索引、查找替换与撤销/重做状态机。

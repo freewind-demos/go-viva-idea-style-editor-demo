@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -435,4 +437,48 @@ func TestCursorUndoAndFindReplace(t *testing.T) {
 func nilRange() struct{ Start, End int } {
 	// 返回起止为 0 的空范围。
 	return struct{ Start, End int }{Start: 0, End: 0}
+}
+
+// TestRepoKeymapPersistence 验证快捷键、跳转控制符、清除与重置可持久化到仓库 keymap.json 并重新加载生效。
+func TestRepoKeymapPersistence(t *testing.T) {
+	// 验证默认探测路径指向当前仓库根目录下的 keymap.json，而非用户主目录全局配置。
+	repoPath := keymap.ResolveRepoKeymapPath()
+	if filepath.Base(repoPath) != "keymap.json" || !strings.Contains(repoPath, "go-viva-idea-style-editor-demo") {
+		t.Fatalf("ResolveRepoKeymapPath = %q, 期望指向仓库根目录 keymap.json", repoPath)
+	}
+
+	// 使用临时目录隔离测试写入，模拟首次启动生成、改绑、清除与重启加载。
+	cfgPath := filepath.Join(t.TempDir(), "keymap.json")
+	st1 := NewState(lang.LangGo)
+	st1.AttachKeymapConfig(cfgPath)
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("首次挂载应当写出默认 keymap.json: %v", err)
+	}
+
+	// 录制改绑、修改跳转控制符并清除一条命令。
+	st1.RecordingCommand = keymap.CmdDeleteLine
+	st1.HandleKeyInput(keymap.KeyInput{Code: "KeyK", KeyLabel: "K", Modifiers: []keymap.Modifier{keymap.ModShift, keymap.ModMeta}})
+	st1.SetSelectionModifier(keymap.ModAlt)
+	st1.ClearBinding(keymap.CmdJoinLines)
+
+	// 重建新状态实例重新读取同一 keymap.json，验证配置持久化完整还原。
+	st2 := NewState(lang.LangGo)
+	st2.AttachKeymapConfig(cfgPath)
+	if keymap.FormatBinding(st2.Bindings[keymap.CmdDeleteLine]) != "⇧⌘K" {
+		t.Fatalf("重启后未恢复改绑快捷键: %v", st2.Bindings[keymap.CmdDeleteLine])
+	}
+	if st2.SelectionModifier != keymap.ModAlt {
+		t.Fatalf("重启后跳转控制符 = %q, 期望 alt", st2.SelectionModifier)
+	}
+	if _, exists := st2.Bindings[keymap.CmdJoinLines]; exists {
+		t.Fatal("重启后已清除的命令不应恢复默认绑定")
+	}
+
+	// 重置默认后，再次加载应当回到初始 33 条默认键位。
+	st2.ResetBindings()
+	st3 := NewState(lang.LangGo)
+	st3.AttachKeymapConfig(cfgPath)
+	if keymap.FormatBinding(st3.Bindings[keymap.CmdDeleteLine]) != "⌘Y" || st3.SelectionModifier != keymap.ModShift {
+		t.Fatalf("重置后重新加载未恢复默认: binding=%v mod=%q", st3.Bindings[keymap.CmdDeleteLine], st3.SelectionModifier)
+	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,6 +63,8 @@ func hasTextLabel(driver *app.Driver, substr string) bool {
 // TestHeadlessUIWorkflow 验证真实 Viva 页面在无头驱动下的快捷键、侧栏点击、大纲、查找与语言切换联动。
 func TestHeadlessUIWorkflow(t *testing.T) {
 	m := newModel()
+	// 测试过程将配置文件定向到临时目录，避免污染仓库根目录 keymap.json。
+	m.state.KeymapConfigPath = filepath.Join(t.TempDir(), "keymap.json")
 	driver := openTestDriver(t, m)
 
 	// 验证初始状态栏与标题可见。
