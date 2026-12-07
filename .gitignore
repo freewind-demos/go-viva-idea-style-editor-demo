@@ -1,0 +1,5 @@
+# 编译产物与日志
+go-viva-idea-style-editor-demo
+*.log
+*.test
+.DS_Store
